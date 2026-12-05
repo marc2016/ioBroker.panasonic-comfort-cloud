@@ -20,9 +20,10 @@
         "lg": 4,
         "xl": 4
       },
-      "pollinterval": {
+      "refreshInterval": {
         "type": "number",
         "label": "refreshInterval",
+        "min": 1,
         "xs": 12,
         "sm": 12,
         "md": 6,

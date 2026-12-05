@@ -10,6 +10,8 @@ declare global {
 					username: string;
 					password: string;
 					refreshInterval: number;
+					/** @deprecated legacy admin key, migrated to refreshInterval */
+					pollinterval?: number | null;
 					automaticRefreshEnabled: boolean;
 					appVersion: string;
 					appVersionFromAppStore: string;

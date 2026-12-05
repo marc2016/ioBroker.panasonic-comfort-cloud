@@ -49,7 +49,16 @@ class PanasonicComfortCloud extends utils.Adapter {
    */
   async onReady() {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
-    this.refreshIntervalInMinutes = (_b = (_a = this.config) == null ? void 0 : _a.refreshInterval) != null ? _b : REFRESH_INTERVAL_IN_MINUTES_DEFAULT;
+    const legacyInterval = (_a = this.config) == null ? void 0 : _a.pollinterval;
+    if (typeof legacyInterval === "number" && legacyInterval > 0) {
+      this.log.info(
+        `Migrating refresh interval of ${legacyInterval} minutes to the new setting. Restarting the adapter.`
+      );
+      await this.updateConfig({ refreshInterval: legacyInterval, pollinterval: null });
+      return;
+    }
+    const configuredInterval = Number((_b = this.config) == null ? void 0 : _b.refreshInterval);
+    this.refreshIntervalInMinutes = Number.isFinite(configuredInterval) && configuredInterval > 0 ? configuredInterval : REFRESH_INTERVAL_IN_MINUTES_DEFAULT;
     this.subscribeStates("*");
     await this.setStateAsync("info.connection", false, true);
     const automatic = !!((_c = this.config) == null ? void 0 : _c.useAppVersionFromAppStore);

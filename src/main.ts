@@ -54,7 +54,20 @@ class PanasonicComfortCloud extends utils.Adapter {
      * Is called when databases are connected and adapter received configuration.
      */
     private async onReady(): Promise<void> {
-        this.refreshIntervalInMinutes = this.config?.refreshInterval ?? REFRESH_INTERVAL_IN_MINUTES_DEFAULT;
+        // the admin UI stored the interval as "pollinterval" by mistake, so it was never used: migrate it once
+        const legacyInterval = this.config?.pollinterval;
+        if (typeof legacyInterval === 'number' && legacyInterval > 0) {
+            this.log.info(
+                `Migrating refresh interval of ${legacyInterval} minutes to the new setting. Restarting the adapter.`,
+            );
+            await this.updateConfig({ refreshInterval: legacyInterval, pollinterval: null });
+            return;
+        }
+        const configuredInterval = Number(this.config?.refreshInterval);
+        this.refreshIntervalInMinutes =
+            Number.isFinite(configuredInterval) && configuredInterval > 0
+                ? configuredInterval
+                : REFRESH_INTERVAL_IN_MINUTES_DEFAULT;
         this.subscribeStates('*');
 
         await this.setStateAsync('info.connection', false, true);

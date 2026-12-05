@@ -98,6 +98,10 @@ console.log(`Avg Outside Temp on the 15th: ${day15Temp}°C`);
   Placeholder for the next version (at the beginning of the line):
   ### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+
+* fixed the configured refresh interval being ignored; an interval already set in the admin UI is migrated automatically
+
 ### 3.5.0 (2026-10-25)
 
 * fixed login error 4106 "New version app has been published": the app version is now sent together with the matching platform; versions are read from Google Play and the App Store and tried in turn (#141)
