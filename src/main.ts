@@ -27,6 +27,8 @@ import {
 } from './lib/app-version';
 
 const REFRESH_INTERVAL_IN_MINUTES_DEFAULT = 5;
+// returned by the Comfort Cloud API when the cloud cannot reach the device (e.g. powered off)
+const ADAPTER_COMMUNICATION_ERROR_CODE = 5005;
 
 class PanasonicComfortCloud extends utils.Adapter {
     private comfortCloudClient: ComfortCloudClient = new ComfortCloudClient();
@@ -37,6 +39,7 @@ class PanasonicComfortCloud extends utils.Adapter {
     private readonly historyRefreshIntervalInMinutes = 15;
     private loggedInOnce = false;
     private restartRequested = false;
+    private readonly unreachableDevices = new Set<string>();
     public constructor(options: Partial<utils.AdapterOptions> = {}) {
         super({
             ...options,
@@ -399,6 +402,9 @@ class PanasonicComfortCloud extends utils.Adapter {
                 await this.setStateChangedAsync(`${device.name}.connected`, true, true);
             }
         }
+        if (device.name && this.unreachableDevices.delete(device.name)) {
+            this.log.info(`Device ${device.name} is reachable again.`);
+        }
         this.log.debug(`Refresh device ${device.name} finished.`);
     }
 
@@ -734,12 +740,25 @@ class PanasonicComfortCloud extends utils.Adapter {
         if (error instanceof AppVersionRejectedError && this.loggedInOnce) {
             await this.setStateAsync('info.connection', false, true);
             this.restartOnRejectedAppVersion(error);
+        } else if (error instanceof ServiceError && error.code === ADAPTER_COMMUNICATION_ERROR_CODE) {
+            // device is offline (e.g. powered off): log once instead of on every refresh (#133)
+            if (!this.unreachableDevices.has(deviceName)) {
+                this.unreachableDevices.add(deviceName);
+                this.log.warn(
+                    `Device ${deviceName} is not reachable by the Comfort Cloud (Code=${error.code}). Is it offline? ` +
+                        'Further errors are logged at debug level until it is reachable again.',
+                );
+            } else {
+                this.log.debug(`Device ${deviceName} is still not reachable. Code=${error.code}.`);
+            }
         } else if (error instanceof ServiceError) {
             this.log.error(
-                `Service error when connecting to device ${deviceName}: ${error.message}. Code=${error.code}. Stack: ${error.stack}`,
+                `Service error when connecting to device ${deviceName}: ${error.message}. Code=${error.code}.`,
             );
+            this.log.debug(`Stack: ${error.stack}`);
         } else if (error instanceof Error) {
-            this.log.error(`Unknown error when connecting to device ${deviceName}: ${error}. Stack: ${error.stack}`);
+            this.log.error(`Unknown error when connecting to device ${deviceName}: ${error}.`);
+            this.log.debug(`Stack: ${error.stack}`);
         }
     }
 
