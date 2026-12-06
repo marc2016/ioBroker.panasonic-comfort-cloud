@@ -142,8 +142,10 @@ class PanasonicComfortCloud extends utils.Adapter {
         }
     }
 
-    private async refreshHistory(groups: Group[]): Promise<void> {
-        const devicesFromService = groups.flatMap(g => g.devices);
+    private async refreshHistory(groups?: Group[]): Promise<void> {
+        this.log.debug('Refresh history.');
+        const currentGroups = groups ?? (await this.comfortCloudClient.getGroups());
+        const devicesFromService = currentGroups.flatMap(g => g.devices);
         const deviceInfos = devicesFromService.map(d => {
             return { guid: d.guid, name: d.name };
         });
@@ -662,8 +664,7 @@ class PanasonicComfortCloud extends utils.Adapter {
                 await this.setStateAsync(id, false, true);
             } else if (stateName == 'refreshHistory' && state.val) {
                 try {
-                    const groups = await this.comfortCloudClient.getGroups();
-                    await this.refreshHistory(groups);
+                    await this.refreshHistory();
                     await this.setStateAsync(id, state, true);
                 } catch (error) {
                     await this.handleClientError(error);
@@ -832,8 +833,7 @@ class PanasonicComfortCloud extends utils.Adapter {
         this.log.debug(`refreshHistoryTimeoutFunc started.`);
         try {
             if (this.config?.historyEnabled) {
-                const groups = await this.comfortCloudClient.getGroups();
-                await this.refreshHistory(groups);
+                await this.refreshHistory();
             }
             this.setupHistoryRefreshTimeout();
         } catch (error) {
