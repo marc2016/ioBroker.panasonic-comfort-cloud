@@ -25,6 +25,7 @@ import {
     platformName,
     type AppVersionCandidate,
 } from './lib/app-version';
+import { describeRefreshError, RefreshDiagnostics } from './lib/refresh-diagnostics';
 
 const REFRESH_INTERVAL_IN_MINUTES_DEFAULT = 5;
 // returned by the Comfort Cloud API when the cloud cannot reach the device (e.g. powered off)
@@ -40,6 +41,13 @@ class PanasonicComfortCloud extends utils.Adapter {
     private loggedInOnce = false;
     private restartRequested = false;
     private readonly unreachableDevices = new Set<string>();
+    private readonly diagnostics = new RefreshDiagnostics(async (id, value) => {
+        try {
+            await this.setStateAsync(id, value, true);
+        } catch {
+            this.log.warn(`Could not update diagnostic state ${id}.`);
+        }
+    });
     public constructor(options: Partial<utils.AdapterOptions> = {}) {
         super({
             ...options,
@@ -71,6 +79,7 @@ class PanasonicComfortCloud extends utils.Adapter {
             Number.isFinite(configuredInterval) && configuredInterval > 0
                 ? configuredInterval
                 : REFRESH_INTERVAL_IN_MINUTES_DEFAULT;
+        await this.diagnostics.start();
         this.subscribeStates('*');
 
         await this.setStateAsync('info.connection', false, true);
@@ -142,7 +151,16 @@ class PanasonicComfortCloud extends utils.Adapter {
         }
     }
 
-    private async refreshHistory(groups: Group[]): Promise<void> {
+    private async refreshHistory(groups?: Group[]): Promise<void> {
+        this.log.debug('Refresh history.');
+        await this.diagnostics.track('history', async () => {
+            const currentGroups = groups ?? (await this.comfortCloudClient.getGroups());
+            return this.updateHistory(currentGroups);
+        });
+    }
+
+    private async updateHistory(groups: Group[]): Promise<string | undefined> {
+        let failure: string | undefined;
         const devicesFromService = groups.flatMap(g => g.devices);
         const deviceInfos = devicesFromService.map(d => {
             return { guid: d.guid, name: d.name };
@@ -163,7 +181,7 @@ class PanasonicComfortCloud extends utils.Adapter {
                         dataMode,
                     );
 
-                    if (history && history.historyDataList) {
+                    if (Array.isArray(history?.historyDataList)) {
                         let latestData: any = null;
                         for (let i = 0; i < history.historyDataList.length; i++) {
                             const data = history.historyDataList[i];
@@ -321,12 +339,16 @@ class PanasonicComfortCloud extends utils.Adapter {
                                 true,
                             );
                         }
+                    } else {
+                        failure ??= `Missing ${modeName} history for ${deviceInfo.name}`;
                     }
                 } catch (e) {
+                    failure ??= `Could not refresh ${modeName} history for ${deviceInfo.name}`;
                     this.log.warn(`Failed to fetch history ${modeName} for ${deviceInfo.name}: ${String(e)}`);
                 }
             }
         }
+        return failure;
     }
 
     private async setStateChangedIfDefinedAsync(
@@ -408,48 +430,46 @@ class PanasonicComfortCloud extends utils.Adapter {
         this.log.debug(`Refresh device ${device.name} finished.`);
     }
 
-    private async refreshDevice(guid: string, deviceName: string): Promise<void> {
+    private async refreshDevice(guid: string, deviceName: string): Promise<string | undefined> {
         try {
             const encodedGuid = this.encodeGuidForPath(guid);
             const device = await this.comfortCloudClient.getDevice(encodedGuid, deviceName);
             if (!device) {
-                return;
+                return `Missing device data for ${deviceName}`;
             }
-            if (!device.name) {
-                device.name = deviceName;
-            }
+            device.name = deviceName;
+            device.guid = guid;
             await this.refreshDeviceStates(device);
         } catch (error) {
             await this.handleDeviceError(deviceName, error);
+            return describeRefreshError(`Could not refresh ${deviceName}`, error);
         }
     }
 
     private async refreshDevices(): Promise<void> {
+        await this.diagnostics.track('devices', () => this.updateDevices());
+    }
+
+    private async updateDevices(): Promise<string | undefined> {
         try {
             this.log.debug('Refresh all devices.');
             const groups = await this.comfortCloudClient.getGroups();
             await this.setStateAsync('info.connection', true, true);
             const devices = groups.flatMap(g => g.devices);
-            const deviceInfos = devices.map(d => {
-                return { guid: d.guid, name: d.name };
-            });
-            await Promise.all(
-                deviceInfos.map(async deviceInfo => {
-                    try {
-                        const encodedGuid = this.encodeGuidForPath(deviceInfo.guid);
-                        const device = await this.comfortCloudClient.getDevice(encodedGuid, deviceInfo.name);
-                        if (device != null) {
-                            device.name = deviceInfo.name;
-                            device.guid = deviceInfo.guid;
-                            await this.refreshDeviceStates(device);
-                        }
-                    } catch (error) {
-                        await this.handleDeviceError(deviceInfo.name, error);
-                    }
-                }),
+            const results = await Promise.allSettled(
+                devices.map(device => this.refreshDevice(device.guid, device.name)),
             );
+            let failure: string | undefined;
+            for (const result of results) {
+                if (result.status === 'rejected') {
+                    throw result.reason;
+                }
+                failure ??= result.value;
+            }
+            return failure;
         } catch (error) {
             await this.handleClientError(error);
+            return describeRefreshError('Device refresh failed', error);
         }
     }
 
@@ -616,9 +636,10 @@ class PanasonicComfortCloud extends utils.Adapter {
             this.comfortCloudClient.dispose();
 
             this.log.info('cleaned everything up...');
-            callback();
         } catch {
-            callback();
+            this.log.warn('Could not finish adapter cleanup.');
+        } finally {
+            void this.diagnostics.stop().finally(callback);
         }
     }
 
@@ -662,8 +683,7 @@ class PanasonicComfortCloud extends utils.Adapter {
                 await this.setStateAsync(id, false, true);
             } else if (stateName == 'refreshHistory' && state.val) {
                 try {
-                    const groups = await this.comfortCloudClient.getGroups();
-                    await this.refreshHistory(groups);
+                    await this.refreshHistory();
                     await this.setStateAsync(id, state, true);
                 } catch (error) {
                     await this.handleClientError(error);
@@ -832,8 +852,7 @@ class PanasonicComfortCloud extends utils.Adapter {
         this.log.debug(`refreshHistoryTimeoutFunc started.`);
         try {
             if (this.config?.historyEnabled) {
-                const groups = await this.comfortCloudClient.getGroups();
-                await this.refreshHistory(groups);
+                await this.refreshHistory();
             }
             this.setupHistoryRefreshTimeout();
         } catch (error) {
