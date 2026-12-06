@@ -35,6 +35,8 @@ class PanasonicComfortCloud extends utils.Adapter {
 
     private refreshTimeout: ioBroker.Timeout | undefined;
     private refreshHistoryTimeout: ioBroker.Timeout | undefined;
+    private stopping = false;
+    private readonly activeRefreshes: Partial<Record<'devices' | 'history', Promise<void>>> = {};
     private refreshIntervalInMinutes = REFRESH_INTERVAL_IN_MINUTES_DEFAULT;
     private readonly historyRefreshIntervalInMinutes = 15;
     private loggedInOnce = false;
@@ -119,11 +121,18 @@ class PanasonicComfortCloud extends utils.Adapter {
                 if (!client) {
                     return;
                 }
+                if (this.stopping) {
+                    client.dispose();
+                    return;
+                }
                 this.comfortCloudClient = client;
                 this.loggedInOnce = true;
                 await this.setStateAsync('info.connection', true, true);
                 this.log.debug('Create devices.');
                 const groups = await this.comfortCloudClient.getGroups();
+                if (this.stopping) {
+                    return;
+                }
                 await this.createDevices(groups);
 
                 this.log.debug(`Automativ refresh is set to ${this.config?.automaticRefreshEnabled}.`);
@@ -142,7 +151,25 @@ class PanasonicComfortCloud extends utils.Adapter {
         }
     }
 
-    private async refreshHistory(groups?: Group[]): Promise<void> {
+    private runRefresh(kind: 'devices' | 'history', refresh: () => Promise<void>): Promise<void> {
+        if (this.stopping) {
+            return Promise.resolve();
+        }
+        this.activeRefreshes[kind] ??= refresh().finally(() => {
+            delete this.activeRefreshes[kind];
+        });
+        return this.activeRefreshes[kind];
+    }
+
+    private refreshHistory(groups?: Group[]): Promise<void> {
+        return this.runRefresh('history', () => this.pollHistory(groups));
+    }
+
+    private requestDeviceRefresh(): Promise<void> {
+        return this.runRefresh('devices', () => this.refreshDevices());
+    }
+
+    private async pollHistory(groups?: Group[]): Promise<void> {
         this.log.debug('Refresh history.');
         const currentGroups = groups ?? (await this.comfortCloudClient.getGroups());
         const devicesFromService = currentGroups.flatMap(g => g.devices);
@@ -157,6 +184,9 @@ class PanasonicComfortCloud extends utils.Adapter {
             };
 
             for (const [modeName, dataMode] of Object.entries(modes)) {
+                if (this.stopping) {
+                    return;
+                }
                 try {
                     this.log.debug(`Fetching ${modeName} history for ${deviceInfo.name}`);
                     const history = await this.comfortCloudClient.getDeviceHistoryData(
@@ -164,6 +194,9 @@ class PanasonicComfortCloud extends utils.Adapter {
                         new Date(),
                         dataMode,
                     );
+                    if (this.stopping) {
+                        return;
+                    }
 
                     if (history && history.historyDataList) {
                         let latestData: any = null;
@@ -430,6 +463,9 @@ class PanasonicComfortCloud extends utils.Adapter {
         try {
             this.log.debug('Refresh all devices.');
             const groups = await this.comfortCloudClient.getGroups();
+            if (this.stopping) {
+                return;
+            }
             await this.setStateAsync('info.connection', true, true);
             const devices = groups.flatMap(g => g.devices);
             const deviceInfos = devices.map(d => {
@@ -608,6 +644,7 @@ class PanasonicComfortCloud extends utils.Adapter {
      * @param callback
      */
     private onUnload(callback: () => void): void {
+        this.stopping = true;
         try {
             if (this.refreshTimeout) {
                 this.clearTimeout(this.refreshTimeout);
@@ -656,7 +693,7 @@ class PanasonicComfortCloud extends utils.Adapter {
             const stateName = elements[elements.length - 1];
             if (stateName == 'manualRefresh' && state.val) {
                 try {
-                    await this.refreshDevices();
+                    await this.requestDeviceRefresh();
                     await this.setStateAsync(id, state, true);
                 } catch (error) {
                     await this.handleClientError(error);
@@ -804,6 +841,12 @@ class PanasonicComfortCloud extends utils.Adapter {
     }
 
     private setupRefreshTimeout(): void {
+        if (this.stopping) {
+            return;
+        }
+        if (this.refreshTimeout) {
+            this.clearTimeout(this.refreshTimeout);
+        }
         this.log.debug('setupRefreshTimeout');
         const refreshIntervalInMilliseconds = this.refreshIntervalInMinutes * 60 * 1000;
         this.log.debug(`refreshIntervalInMilliseconds=${refreshIntervalInMilliseconds}`);
@@ -811,16 +854,24 @@ class PanasonicComfortCloud extends utils.Adapter {
     }
 
     private async refreshTimeoutFunc(): Promise<void> {
+        this.refreshTimeout = undefined;
         this.log.debug(`refreshTimeoutFunc started.`);
         try {
-            await this.refreshDevices();
-            this.setupRefreshTimeout();
+            await this.requestDeviceRefresh();
         } catch (error) {
             await this.handleClientError(error);
+        } finally {
+            this.setupRefreshTimeout();
         }
     }
 
     private setupHistoryRefreshTimeout(): void {
+        if (this.stopping) {
+            return;
+        }
+        if (this.refreshHistoryTimeout) {
+            this.clearTimeout(this.refreshHistoryTimeout);
+        }
         this.log.debug('setupHistoryRefreshTimeout');
         const refreshIntervalInMilliseconds = this.historyRefreshIntervalInMinutes * 60 * 1000;
         this.refreshHistoryTimeout = this.setTimeout(
@@ -830,15 +881,15 @@ class PanasonicComfortCloud extends utils.Adapter {
     }
 
     private async refreshHistoryTimeoutFunc(): Promise<void> {
+        this.refreshHistoryTimeout = undefined;
         this.log.debug(`refreshHistoryTimeoutFunc started.`);
         try {
             if (this.config?.historyEnabled) {
                 await this.refreshHistory();
             }
-            this.setupHistoryRefreshTimeout();
         } catch (error) {
             this.log.warn(`Failed to refresh history: ${String(error)}`);
-            // Retry later even on error
+        } finally {
             this.setupHistoryRefreshTimeout();
         }
     }
