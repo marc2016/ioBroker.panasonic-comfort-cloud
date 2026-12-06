@@ -93,6 +93,18 @@ const day15Temp = getState('panasonic-comfort-cloud.0.YOUR_GROUP_ID.YOUR_DEVICE_
 console.log(`Avg Outside Temp on the 15th: ${day15Temp}°C`);
 ```
 
+### Refresh diagnostics
+
+The read-only states under `info` describe manual and scheduled refreshes. History also includes the initial run at startup.
+
+| Device refresh | History refresh | Meaning |
+| --- | --- | --- |
+| `lastRefreshAttempt` | `lastHistoryRefreshAttempt` | Start of the latest run, including group lookup |
+| `lastSuccessfulRefresh` | `lastSuccessfulHistoryRefresh` | End of the latest run that fetched and processed data for every requested device and mode |
+| `refreshInProgress` | `historyRefreshInProgress` | At least one run of this kind is active |
+
+Timestamps are ISO 8601 strings in UTC, initially empty. For device refreshes, `consecutiveErrors` counts failed runs since the last complete run and `lastError` describes the first failure in the latest run. Both reset on success and at adapter startup. A failed history refresh preserves its last success timestamp.
+
 ## Changelog
 <!--
   Placeholder for the next version (at the beginning of the line):
@@ -103,6 +115,7 @@ console.log(`Avg Outside Temp on the 15th: ${day15Temp}°C`);
 * fixed the configured refresh interval being ignored; an interval already set in the admin UI is migrated automatically
 * an offline device (e.g. powered off) is now logged once as a warning instead of an error with stack trace on every refresh (#133)
 * updated dependencies and test with Node.js 26
+* added read-only diagnostics for device and history refreshes, including partial failures (#121)
 
 ### 3.5.0 (2026-10-25)
 

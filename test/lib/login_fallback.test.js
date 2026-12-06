@@ -146,12 +146,9 @@ describe('login with app version fallback', () => {
         const t = setup();
         await t.onReady();
         const onUnload = t.adapter.on.getCalls().find(c => c.args[0] === 'unload').args[1];
-        const callback = sinon.spy();
-
-        onUnload(callback);
+        await new Promise(resolve => onUnload(resolve));
 
         expect(t.clients[0].dispose.calledOnce).to.be.true;
-        expect(callback.calledOnce).to.be.true;
     });
 });
 
