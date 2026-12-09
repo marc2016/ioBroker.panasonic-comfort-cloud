@@ -101,6 +101,7 @@ console.log(`Avg Outside Temp on the 15th: ${day15Temp}°C`);
 ### **WORK IN PROGRESS**
 
 * fixed the configured refresh interval being ignored; an interval already set in the admin UI is migrated automatically
+* requests rejected due to an expired token are retried once after logging in again (#121)
 * an offline device (e.g. powered off) is now logged once as a warning instead of an error with stack trace on every refresh (#133)
 * updated dependencies and test with Node.js 26
 

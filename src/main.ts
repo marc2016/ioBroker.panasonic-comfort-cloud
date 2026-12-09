@@ -12,12 +12,12 @@ import {
     AppVersionRejectedError,
     AuthenticationError,
     ComfortCloudClient,
-    TokenExpiredError,
     ServiceError,
     DataMode,
 } from 'panasonic-comfort-cloud-client';
 
 import { deviceStates, readonlyStateNames, getHistoryStates } from './lib/state-definitions';
+import { type CloudRequests, withTokenRetry } from './lib/token-retry';
 import {
     buildCandidates,
     getAppStoreVersion,
@@ -31,7 +31,7 @@ const REFRESH_INTERVAL_IN_MINUTES_DEFAULT = 5;
 const ADAPTER_COMMUNICATION_ERROR_CODE = 5005;
 
 class PanasonicComfortCloud extends utils.Adapter {
-    private comfortCloudClient: ComfortCloudClient = new ComfortCloudClient();
+    private comfortCloudClient: CloudRequests = new ComfortCloudClient();
 
     private refreshTimeout: ioBroker.Timeout | undefined;
     private refreshHistoryTimeout: ioBroker.Timeout | undefined;
@@ -324,6 +324,9 @@ class PanasonicComfortCloud extends utils.Adapter {
                     }
                 } catch (e) {
                     this.log.warn(`Failed to fetch history ${modeName} for ${deviceInfo.name}: ${String(e)}`);
+                    if (e instanceof AppVersionRejectedError) {
+                        await this.handleClientError(e);
+                    }
                 }
             }
         }
@@ -691,7 +694,7 @@ class PanasonicComfortCloud extends utils.Adapter {
      *
      * @param candidates ordered (version, platform) pairs
      */
-    private async loginWithCandidates(candidates: AppVersionCandidate[]): Promise<ComfortCloudClient | undefined> {
+    private async loginWithCandidates(candidates: AppVersionCandidate[]): Promise<CloudRequests | undefined> {
         const rejected: string[] = [];
         for (const candidate of candidates) {
             const client = new ComfortCloudClient(candidate.version, candidate.appType, {
@@ -701,7 +704,14 @@ class PanasonicComfortCloud extends utils.Adapter {
             try {
                 await client.login(this.config.username, this.config.password);
                 this.log.info(`Login successful with app version ${pair}.`);
-                return client;
+                return withTokenRetry(
+                    client,
+                    () => {
+                        this.log.info('Comfort Cloud token expired. Logging in again.');
+                        return client.login(this.config.username, this.config.password);
+                    },
+                    connected => this.setStateAsync('info.connection', connected, true),
+                );
             } catch (error) {
                 // the OAuth login succeeded before the version check, so stop its refresh timer
                 client.dispose();
@@ -765,24 +775,7 @@ class PanasonicComfortCloud extends utils.Adapter {
     private async handleClientError(error: unknown): Promise<void> {
         this.log.debug('Try to handle error.');
 
-        if (error instanceof TokenExpiredError) {
-            this.log.info(
-                `Token of comfort cloud client expired. Trying to login again. Code=${error.code}. Stack: ${error.stack}`,
-            );
-            await this.setStateAsync('info.connection', false, true);
-            try {
-                await this.comfortCloudClient.login(this.config.username, this.config.password);
-            } catch (loginError) {
-                if (loginError instanceof TokenExpiredError) {
-                    this.log.error(`Login after expired token failed. Code=${loginError.code}.`);
-                } else {
-                    await this.handleClientError(loginError);
-                }
-                return;
-            }
-            await this.setStateAsync('info.connection', true, true);
-            this.log.info('Login successful.');
-        } else if (error instanceof AppVersionRejectedError) {
+        if (error instanceof AppVersionRejectedError) {
             await this.setStateAsync('info.connection', false, true);
             if (this.loggedInOnce) {
                 this.restartOnRejectedAppVersion(error);
