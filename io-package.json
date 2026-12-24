@@ -200,6 +200,110 @@
       "native": {}
     },
     {
+      "_id": "info.lastRefreshAttempt",
+      "type": "state",
+      "common": {
+        "role": "date",
+        "name": "Last device refresh attempt",
+        "type": "string",
+        "read": true,
+        "write": false,
+        "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "info.lastSuccessfulRefresh",
+      "type": "state",
+      "common": {
+        "role": "date",
+        "name": "Last successful device refresh",
+        "type": "string",
+        "read": true,
+        "write": false,
+        "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "info.lastError",
+      "type": "state",
+      "common": {
+        "role": "text",
+        "name": "Last device refresh error",
+        "type": "string",
+        "read": true,
+        "write": false,
+        "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "info.consecutiveErrors",
+      "type": "state",
+      "common": {
+        "role": "value",
+        "name": "Consecutive failed device refreshes",
+        "type": "number",
+        "read": true,
+        "write": false,
+        "def": 0
+      },
+      "native": {}
+    },
+    {
+      "_id": "info.refreshInProgress",
+      "type": "state",
+      "common": {
+        "role": "indicator.working",
+        "name": "Device refresh in progress",
+        "type": "boolean",
+        "read": true,
+        "write": false,
+        "def": false
+      },
+      "native": {}
+    },
+    {
+      "_id": "info.lastHistoryRefreshAttempt",
+      "type": "state",
+      "common": {
+        "role": "date",
+        "name": "Last history refresh attempt",
+        "type": "string",
+        "read": true,
+        "write": false,
+        "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "info.lastSuccessfulHistoryRefresh",
+      "type": "state",
+      "common": {
+        "role": "date",
+        "name": "Last successful history refresh",
+        "type": "string",
+        "read": true,
+        "write": false,
+        "def": ""
+      },
+      "native": {}
+    },
+    {
+      "_id": "info.historyRefreshInProgress",
+      "type": "state",
+      "common": {
+        "role": "indicator.working",
+        "name": "History refresh in progress",
+        "type": "boolean",
+        "read": true,
+        "write": false,
+        "def": false
+      },
+      "native": {}
+    },
+    {
       "_id": "commands",
       "type": "channel",
       "common": {
