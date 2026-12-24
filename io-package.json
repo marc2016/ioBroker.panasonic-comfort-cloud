@@ -143,6 +143,9 @@
     "mode": "daemon",
     "type": "climate-control",
     "compact": true,
+    "supportedMessages": {
+      "custom": true
+    },
     "adminUI": {
       "config": "json"
     },
@@ -196,6 +199,20 @@
         "read": true,
         "write": false,
         "def": false
+      },
+      "native": {}
+    },
+    {
+      "_id": "info.refreshToken",
+      "type": "state",
+      "common": {
+        "role": "text",
+        "name": "Encrypted login created with the browser",
+        "type": "string",
+        "read": true,
+        "write": false,
+        "def": "",
+        "expert": true
       },
       "native": {}
     },

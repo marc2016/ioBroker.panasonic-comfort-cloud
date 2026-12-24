@@ -9,5 +9,10 @@
     "password": "Mot de passe",
     "refreshInterval": "Intervalle d'actualisation (minutes)",
     "useAppVersionFromAppStore": "Détecter automatiquement la version de l'application (App Store / Google Play)",
-    "username": "Nom d'utilisateur"
+    "username": "Nom d'utilisateur",
+    "browserLoginHeader": "Connexion avec vérification par SMS",
+    "browserLoginHelp": "Nécessaire uniquement si Panasonic demande un code SMS. Enregistrez d'abord le nom d'utilisateur et le mot de passe. Ouvrez la connexion Panasonic, appuyez sur F12 dans le nouvel onglet pour ouvrir les outils de développement et connectez-vous. Le navigateur ne peut pas ouvrir la dernière adresse. Copiez-la depuis la console ou l'onglet réseau (elle commence par panasonic-iot-cfc://) et collez-la ici dans les minutes qui suivent. Le README décrit les étapes en détail.",
+    "startBrowserLogin": "1. Ouvrir la connexion Panasonic",
+    "callbackUrl": "2. Adresse commençant par panasonic-iot-cfc://",
+    "completeBrowserLogin": "3. Terminer la connexion"
 }

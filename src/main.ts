@@ -6,12 +6,13 @@
 // you need to create an adapter
 import * as utils from '@iobroker/adapter-core';
 
-import type { Device, Group, Parameters } from 'panasonic-comfort-cloud-client';
+import type { BrowserLogin, Device, Group, Parameters } from 'panasonic-comfort-cloud-client';
 import {
     AppType,
     AppVersionRejectedError,
     AuthenticationError,
     ComfortCloudClient,
+    InteractiveLoginRequiredError,
     TokenExpiredError,
     ServiceError,
     DataMode,
@@ -25,10 +26,13 @@ import {
     platformName,
     type AppVersionCandidate,
 } from './lib/app-version';
+import { parseStoredLogin, serializeStoredLogin } from './lib/stored-login';
 
 const REFRESH_INTERVAL_IN_MINUTES_DEFAULT = 5;
 // returned by the Comfort Cloud API when the cloud cannot reach the device (e.g. powered off)
 const ADAPTER_COMMUNICATION_ERROR_CODE = 5005;
+
+const REFRESH_TOKEN_STATE = 'info.refreshToken';
 
 class PanasonicComfortCloud extends utils.Adapter {
     private comfortCloudClient: ComfortCloudClient = new ComfortCloudClient();
@@ -39,6 +43,11 @@ class PanasonicComfortCloud extends utils.Adapter {
     private readonly historyRefreshIntervalInMinutes = 15;
     private loggedInOnce = false;
     private restartRequested = false;
+    /** set only after a login in the browser; rotates with every use */
+    private refreshToken: string | undefined;
+    private pendingBrowserLogin: BrowserLogin | undefined;
+    private browserLoginRequired = false;
+    private renewal: Promise<void> | undefined;
     private readonly unreachableDevices = new Set<string>();
     public constructor(options: Partial<utils.AdapterOptions> = {}) {
         super({
@@ -49,7 +58,7 @@ class PanasonicComfortCloud extends utils.Adapter {
         this.on('ready', this.onReady.bind(this));
         this.on('objectChange', this.onObjectChange.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
-        // this.on('message', this.onMessage.bind(this));
+        this.on('message', this.onMessage.bind(this));
         this.on('unload', this.onUnload.bind(this));
     }
 
@@ -113,6 +122,7 @@ class PanasonicComfortCloud extends utils.Adapter {
                 appStoreVersion,
             });
 
+            await this.loadRefreshToken();
             try {
                 this.log.debug(`Try to login with username ${this.config.username}.`);
                 const client = await this.loginWithCandidates(candidates);
@@ -686,6 +696,121 @@ class PanasonicComfortCloud extends utils.Adapter {
     }
 
     /**
+     * Handles the buttons of the browser login in the adapter settings.
+     *
+     * @param obj message from the admin UI
+     */
+    private async onMessage(obj: ioBroker.Message): Promise<void> {
+        let response: { openUrl?: string; result?: string; error?: string };
+        try {
+            if (obj.command === 'startBrowserLogin') {
+                this.pendingBrowserLogin = new ComfortCloudClient().startBrowserLogin();
+                response = { openUrl: this.pendingBrowserLogin.url };
+            } else if (obj.command === 'completeBrowserLogin') {
+                await this.completeBrowserLogin((obj.message as { callbackUrl?: string } | null)?.callbackUrl);
+                response = { result: 'Login successful. The adapter restarts now.' };
+            } else {
+                response = { error: `Unknown command ${obj.command}` };
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            this.log.warn(`Browser login failed: ${message}`);
+            response = { error: message };
+        }
+        if (obj.callback) {
+            this.sendTo(obj.from, obj.command, response, obj.callback);
+        }
+        if (response.result) {
+            this.restart();
+        }
+    }
+
+    private async completeBrowserLogin(callbackUrl: string | undefined): Promise<void> {
+        if (!this.config.username || !this.config.password) {
+            throw new Error('Please save username and password first.');
+        }
+        if (!this.pendingBrowserLogin) {
+            throw new Error('Please open the Panasonic login first.');
+        }
+        if (!callbackUrl) {
+            throw new Error('Please enter the callback address.');
+        }
+        const client = new ComfortCloudClient();
+        try {
+            const refreshToken = await client.completeBrowserLogin(this.pendingBrowserLogin, callbackUrl);
+            if (!refreshToken) {
+                throw new Error('Panasonic did not return a refresh token.');
+            }
+            this.pendingBrowserLogin = undefined;
+            // the previous session must not overwrite the new token
+            this.comfortCloudClient.dispose();
+            this.refreshToken = refreshToken;
+            await this.saveRefreshToken();
+        } finally {
+            client.dispose();
+        }
+    }
+
+    private async loadRefreshToken(): Promise<void> {
+        const state = await this.getStateAsync(REFRESH_TOKEN_STATE);
+        if (typeof state?.val !== 'string' || !state.val) {
+            return;
+        }
+        try {
+            this.refreshToken = parseStoredLogin(this.decrypt(state.val), this.config.username);
+        } catch {
+            this.log.warn('The saved browser login is unreadable and is ignored.');
+        }
+    }
+
+    /** Stored as a state because writing the instance config restarts the adapter on every rotation (#127). */
+    private async saveRefreshToken(): Promise<void> {
+        const value = this.refreshToken
+            ? this.encrypt(serializeStoredLogin(this.config.username, this.refreshToken))
+            : '';
+        await this.setStateAsync(REFRESH_TOKEN_STATE, value, true);
+    }
+
+    private onTokenChange(refreshToken: string): void {
+        this.log.debug('Comfort Cloud token was refreshed.');
+        // accounts without a browser login keep using the password
+        if (this.refreshToken) {
+            this.refreshToken = refreshToken;
+            this.saveRefreshToken().catch(error => this.log.error(`Could not save the login: ${String(error)}`));
+        }
+    }
+
+    private async login(client: ComfortCloudClient): Promise<void> {
+        if (this.refreshToken) {
+            try {
+                await client.login(this.config.username, this.config.password, this.refreshToken);
+                return;
+            } catch (error) {
+                // only this answer means the token is unusable; keep it on outages and rejected app versions
+                if (!(error instanceof AuthenticationError) || error.details?.error !== 'invalid_grant') {
+                    throw error;
+                }
+                this.log.warn('The saved browser login is no longer valid. Trying username and password.');
+                this.refreshToken = undefined;
+                await this.saveRefreshToken();
+            }
+        }
+        if (this.browserLoginRequired) {
+            // do not repeat a password login that cannot succeed, it may send an SMS every time
+            throw new InteractiveLoginRequiredError();
+        }
+        await client.login(this.config.username, this.config.password);
+    }
+
+    /** Shares one login between concurrent requests: using a rotated refresh token twice can revoke it. */
+    private renewLogin(): Promise<void> {
+        this.renewal ??= this.login(this.comfortCloudClient).finally(() => {
+            this.renewal = undefined;
+        });
+        return this.renewal;
+    }
+
+    /**
      * Tries the candidates in order and returns the first client the Comfort Cloud API accepts.
      * Only a rejected app version (4106) moves on to the next candidate; any other error is thrown.
      *
@@ -695,11 +820,11 @@ class PanasonicComfortCloud extends utils.Adapter {
         const rejected: string[] = [];
         for (const candidate of candidates) {
             const client = new ComfortCloudClient(candidate.version, candidate.appType, {
-                onTokenChange: () => this.log.debug('Comfort Cloud token was refreshed.'),
+                onTokenChange: ({ refreshToken }) => this.onTokenChange(refreshToken),
             });
             const pair = `${client.appVersion} (${platformName(client.appType)})`;
             try {
-                await client.login(this.config.username, this.config.password);
+                await this.login(client);
                 this.log.info(`Login successful with app version ${pair}.`);
                 return client;
             } catch (error) {
@@ -771,7 +896,7 @@ class PanasonicComfortCloud extends utils.Adapter {
             );
             await this.setStateAsync('info.connection', false, true);
             try {
-                await this.comfortCloudClient.login(this.config.username, this.config.password);
+                await this.renewLogin();
             } catch (loginError) {
                 if (loginError instanceof TokenExpiredError) {
                     this.log.error(`Login after expired token failed. Code=${loginError.code}.`);
@@ -790,6 +915,17 @@ class PanasonicComfortCloud extends utils.Adapter {
                 this.log.error(
                     `App version ${error.appVersion} (${platformName(error.appType)}) was rejected. Code=${error.code}.`,
                 );
+            }
+        } else if (error instanceof InteractiveLoginRequiredError) {
+            await this.setStateAsync('info.connection', false, true);
+            const message =
+                'Panasonic requires an additional login step (e.g. SMS verification). ' +
+                'Please log in with the browser once, see "Login with SMS verification" in the adapter settings.';
+            if (this.browserLoginRequired) {
+                this.log.debug(message);
+            } else {
+                this.browserLoginRequired = true;
+                this.log.error(message);
             }
         } else if (error instanceof AuthenticationError) {
             await this.setStateAsync('info.connection', false, true);

@@ -9,5 +9,10 @@
     "password": "Wachtwoord",
     "refreshInterval": "Vernieuwingsinterval (minuten)",
     "useAppVersionFromAppStore": "App-versie automatisch detecteren (App Store / Google Play)",
-    "username": "Gebruikersnaam"
+    "username": "Gebruikersnaam",
+    "browserLoginHeader": "Aanmelden met sms-verificatie",
+    "browserLoginHelp": "Alleen nodig als Panasonic om een sms-code vraagt. Sla eerst gebruikersnaam en wachtwoord op. Open de Panasonic-aanmelding, druk in het nieuwe tabblad op F12 om de ontwikkelaarstools te openen en meld u aan. De browser kan het laatste adres niet openen. Kopieer het uit de console of het netwerktabblad (het begint met panasonic-iot-cfc://) en plak het hier binnen enkele minuten. De README beschrijft de stappen in detail.",
+    "startBrowserLogin": "1. Panasonic-aanmelding openen",
+    "callbackUrl": "2. Adres dat begint met panasonic-iot-cfc://",
+    "completeBrowserLogin": "3. Aanmelding voltooien"
 }
