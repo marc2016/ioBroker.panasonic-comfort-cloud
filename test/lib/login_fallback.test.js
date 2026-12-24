@@ -155,6 +155,112 @@ describe('login with app version fallback', () => {
     });
 });
 
+describe('requests after token expiry (#121)', () => {
+    const expired = () => new lib.TokenExpiredError('Expired', 4100, 401);
+    const connected = t => t.adapter.setStateAsync.withArgs('info.connection').lastCall.args[1];
+
+    it('retries reads and writes on the accepted client and shares the login with a late failure', async () => {
+        const t = setup({ loginResults: [rejected('5.1.0', AppType.ANDROID)] });
+        await t.onReady();
+        const client = t.clients[1];
+        const requests = t.instance.comfortCloudClient;
+        const delayed = Promise.withResolvers();
+        const login = Promise.withResolvers();
+        const params = { temperatureSet: 22 };
+        client.login.returns(login.promise);
+        client.getDevice = sinon.stub().resolves('device');
+        client.getDevice.onFirstCall().rejects(expired());
+        client.getDeviceHistoryData = sinon.stub().resolves('history');
+        client.getDeviceHistoryData.onFirstCall().returns(delayed.promise);
+        client.setParameters = sinon.stub().resolves('written');
+        client.setParameters.onFirstCall().rejects(expired());
+
+        const device = requests.getDevice('k1', 'Kitchen');
+        const write = requests.setParameters('k1', params);
+        const history = requests.getDeviceHistoryData('k1', new Date(), lib.DataMode.Day);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(connected(t)).to.equal(false);
+        client.getGroups.resetHistory();
+        const groups = requests.getGroups();
+        expect(client.getGroups.called).to.equal(false);
+
+        login.resolve('');
+        expect(await Promise.all([device, write, groups])).to.deep.equal(['device', 'written', []]);
+        delayed.reject(expired());
+        expect(await history).to.equal('history');
+
+        expect(client.login.calledTwice).to.equal(true);
+        expect(client.appType).to.equal(AppType.IOS);
+        for (const stub of [client.getDevice, client.setParameters, client.getDeviceHistoryData]) {
+            expect(stub.calledTwice).to.equal(true);
+            expect(stub.secondCall.args).to.deep.equal(stub.firstCall.args);
+        }
+        expect(connected(t)).to.equal(true);
+    });
+
+    it('stops after a second expiry, including in the adapter error handler', async () => {
+        const t = setup();
+        await t.onReady();
+        const client = t.clients[0];
+        client.getGroups.resetHistory();
+        client.getGroups.rejects(expired());
+
+        await t.instance.refreshDevices();
+        expect(client.getGroups.calledTwice).to.equal(true);
+        expect(client.login.calledTwice).to.equal(true);
+        expect(connected(t)).to.equal(false);
+    });
+
+    it('allows a later poll to recover after a failed login', async () => {
+        const t = setup({ loginResults: [undefined, new Error('temporarily unavailable')] });
+        await t.onReady();
+        const client = t.clients[0];
+        client.getGroups.resetHistory();
+        client.getGroups.onFirstCall().rejects(expired());
+        client.getGroups.onSecondCall().rejects(expired());
+
+        await t.instance.refreshDevices();
+        expect(client.getGroups.calledOnce).to.equal(true);
+        expect(connected(t)).to.equal(false);
+        await t.instance.refreshDevices();
+        expect(client.getGroups.callCount).to.equal(3);
+        expect(connected(t)).to.equal(true);
+    });
+
+    it('keeps the version-rejection restart separate from the token retry', async () => {
+        const t = setup();
+        await t.onReady();
+        const client = t.clients[0];
+        client.getGroups.rejects(rejected(client.appVersion, client.appType));
+
+        await t.instance.refreshDevices();
+
+        expect(client.login.calledOnce).to.equal(true);
+        expect(t.adapter.restart.calledOnce).to.equal(true);
+    });
+
+    it('disposes a login finishing after unload and stops before replaying the request', async () => {
+        const t = setup();
+        await t.onReady();
+        const client = t.clients[0];
+        const login = Promise.withResolvers();
+        client.getGroups.resetHistory();
+        client.getGroups.rejects(expired());
+        client.login.returns(login.promise);
+        const poll = t.instance.refreshDevices();
+        await new Promise(resolve => setImmediate(resolve));
+        expect(client.login.calledTwice).to.equal(true);
+
+        t.instance.onUnload(() => {});
+        client.dispose.resetHistory();
+        login.resolve('');
+        await poll;
+        expect(client.dispose.calledOnce).to.equal(true);
+        expect(client.getGroups.calledOnce).to.equal(true);
+        expect(connected(t)).to.equal(false);
+    });
+});
+
 describe('config persistence (#140)', () => {
     it('writes only the changed store versions and never the credentials', async () => {
         const t = setup({ config: { appVersionFromAppStore: '5.1.0', appVersionFromPlayStore: '5.1.0' } });
