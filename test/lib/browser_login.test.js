@@ -154,23 +154,55 @@ describe('login with SMS verification (#127)', () => {
         expect(t.adapter.log.error.callCount).to.equal(1);
         expect(t.adapter.log.error.firstCall.args[0]).to.contain('Login with SMS verification');
 
-        const client = t.adapter.comfortCloudClient;
-        client.login.resetHistory();
-        await t.adapter.handleClientError(new TokenExpiredError('expired', 4100, 401));
-        expect(client.login.called).to.equal(false);
+        await t.adapter.handleClientError(new InteractiveLoginRequiredError());
         expect(t.adapter.log.error.callCount).to.equal(1);
     });
 
-    it('uses the stored token once for concurrent logins after the session expired', async () => {
+    const expired = () => new TokenExpiredError('expired', 4100, 401);
+
+    it('renews an expired session with the stored token, once for concurrent requests', async () => {
         const t = setup({ token: stored('old'), login: client => client.rotate('new') });
         await t.ready();
         const client = t.clients[0];
         client.login.resetHistory();
+        client.getGroups.resetHistory();
+        client.getGroups.onCall(0).rejects(expired());
+        client.getGroups.onCall(1).rejects(expired());
 
-        const expired = new TokenExpiredError('expired', 4100, 401);
-        await Promise.all([t.adapter.handleClientError(expired), t.adapter.handleClientError(expired)]);
+        await Promise.all([t.adapter.comfortCloudClient.getGroups(), t.adapter.comfortCloudClient.getGroups()]);
 
         expect(client.login.args).to.deep.equal([['user', 'secret', 'new']]);
+        expect(t.states['info.connection']).to.equal(true);
+    });
+
+    it('does not repeat a password login that needs an SMS on every refresh', async () => {
+        let passwordLogins = 0;
+        const t = setup({
+            token: stored('old'),
+            login: (_client, refreshToken) => {
+                if (refreshToken) {
+                    return;
+                }
+                passwordLogins++;
+                throw new InteractiveLoginRequiredError();
+            },
+        });
+        await t.ready();
+        const client = t.clients[0];
+        client.getGroups.rejects(expired());
+        client.login.callsFake(async (_user, _password, refreshToken) => {
+            if (refreshToken) {
+                throw invalidToken();
+            }
+            passwordLogins++;
+            throw new InteractiveLoginRequiredError();
+        });
+
+        await t.adapter.refreshDevices();
+        await t.adapter.refreshDevices();
+
+        expect(passwordLogins).to.equal(1);
+        expect(t.states['info.connection']).to.equal(false);
     });
 
     it('opens the login, stores the token and restarts', async () => {
