@@ -29,6 +29,7 @@ function setup({ config = {}, play = '5.1.0', appStore = '5.1.1', loginResults =
     const adapter = {
         on: sinon.stub(),
         subscribeStates: sinon.stub(),
+        getStateAsync: sinon.stub().resolves(null),
         setStateAsync: sinon.stub().resolves(),
         setStateChangedAsync: sinon.stub().resolves(),
         setObjectNotExistsAsync: sinon.stub().resolves(),

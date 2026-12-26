@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../../src/lib/stored-login.ts"],
+  "sourcesContent": ["/**\n * The refresh token belongs to one account, so it is stored together with the username.\n *\n * @param username account the token was issued for\n * @param refreshToken current refresh token\n */\nexport function serializeStoredLogin(username: string, refreshToken: string): string {\n    return JSON.stringify({ username, refreshToken });\n}\n\n/**\n * Returns the stored refresh token, or undefined if it belongs to another account.\n * Throws if the value is unreadable.\n *\n * @param value decrypted value written by serializeStoredLogin\n * @param username currently configured account\n */\nexport function parseStoredLogin(value: string, username: string): string | undefined {\n    const stored = JSON.parse(value) as { username?: unknown; refreshToken?: unknown };\n    return stored.username === username && typeof stored.refreshToken === 'string' ? stored.refreshToken : undefined;\n}\n"],
+  "mappings": ";;;;;;;;;;;;;;;;;;AAAA;AAAA;AAAA;AAAA;AAAA;AAAA;AAMO,SAAS,qBAAqB,UAAkB,cAA8B;AACjF,SAAO,KAAK,UAAU,EAAE,UAAU,aAAa,CAAC;AACpD;AASO,SAAS,iBAAiB,OAAe,UAAsC;AAClF,QAAM,SAAS,KAAK,MAAM,KAAK;AAC/B,SAAO,OAAO,aAAa,YAAY,OAAO,OAAO,iBAAiB,WAAW,OAAO,eAAe;AAC3G;",
+  "names": []
+}

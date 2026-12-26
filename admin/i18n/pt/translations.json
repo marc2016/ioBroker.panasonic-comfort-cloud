@@ -9,5 +9,10 @@
     "password": "Senha",
     "refreshInterval": "Intervalo de atualização (minutos)",
     "useAppVersionFromAppStore": "Detectar a versão do aplicativo automaticamente (App Store/Google Play)",
-    "username": "Nome de usuário"
+    "username": "Nome de usuário",
+    "browserLoginHeader": "Início de sessão com verificação por SMS",
+    "browserLoginHelp": "Necessário apenas se a Panasonic pedir um código SMS. Guarde primeiro o nome de utilizador e a palavra-passe. Abra o início de sessão da Panasonic, prima F12 no novo separador para abrir as ferramentas de programador e inicie sessão. O navegador não consegue abrir o último endereço. Copie-o da consola ou do separador de rede (começa por panasonic-iot-cfc://) e cole-o aqui dentro de poucos minutos. O README descreve os passos em detalhe.",
+    "startBrowserLogin": "1. Abrir o início de sessão da Panasonic",
+    "callbackUrl": "2. Endereço que começa por panasonic-iot-cfc://",
+    "completeBrowserLogin": "3. Concluir o início de sessão"
 }

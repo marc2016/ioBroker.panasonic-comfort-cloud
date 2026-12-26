@@ -100,6 +100,65 @@
         "md": 6,
         "lg": 4,
         "xl": 4
+      },
+      "_browserLoginHeader": {
+        "type": "header",
+        "text": "browserLoginHeader",
+        "size": 5,
+        "newLine": true,
+        "xs": 12,
+        "sm": 12,
+        "md": 12,
+        "lg": 12,
+        "xl": 12
+      },
+      "_browserLoginHelp": {
+        "type": "staticText",
+        "text": "browserLoginHelp",
+        "xs": 12,
+        "sm": 12,
+        "md": 12,
+        "lg": 12,
+        "xl": 12
+      },
+      "_startBrowserLogin": {
+        "type": "sendTo",
+        "command": "startBrowserLogin",
+        "label": "startBrowserLogin",
+        "icon": "auth",
+        "variant": "outlined",
+        "openUrl": true,
+        "newLine": true,
+        "xs": 12,
+        "sm": 12,
+        "md": 6,
+        "lg": 4,
+        "xl": 4
+      },
+      "_callbackUrl": {
+        "type": "text",
+        "label": "callbackUrl",
+        "doNotSave": true,
+        "xs": 12,
+        "sm": 12,
+        "md": 6,
+        "lg": 4,
+        "xl": 4
+      },
+      "_completeBrowserLogin": {
+        "type": "sendTo",
+        "command": "completeBrowserLogin",
+        "jsonData": "{\"callbackUrl\": \"${data._callbackUrl}\"}",
+        "label": "completeBrowserLogin",
+        "icon": "send",
+        "variant": "contained",
+        "disabled": "!data._callbackUrl",
+        "showProcess": true,
+        "xs": 12,
+        "sm": 12,
+        "md": 6,
+        "lg": 4,
+        "xl": 4
       }
   }
 }

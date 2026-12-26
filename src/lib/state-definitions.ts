@@ -61,8 +61,8 @@ export const deviceStates: StateDefinition[] = [
             0: AirSwingLR[0],
             1: AirSwingLR[1],
             2: AirSwingLR[2],
-            3: AirSwingLR[3],
             4: AirSwingLR[4],
+            5: AirSwingLR[5],
         },
     },
     {

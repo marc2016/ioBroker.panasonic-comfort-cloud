@@ -9,5 +9,10 @@
     "password": "密码",
     "refreshInterval": "刷新间隔（分钟）",
     "useAppVersionFromAppStore": "自动检测应用程序版本（App Store / Google Play）",
-    "username": "用户名"
+    "username": "用户名",
+    "browserLoginHeader": "使用短信验证登录",
+    "browserLoginHelp": "仅当 Panasonic 要求短信验证码时才需要。请先保存用户名和密码。打开 Panasonic 登录页面，在新标签页中按 F12 打开开发者工具，然后登录。浏览器无法打开最后一个地址。请从控制台或网络标签页复制该地址（以 panasonic-iot-cfc:// 开头），并在几分钟内粘贴到此处。README 中有详细步骤说明。",
+    "startBrowserLogin": "1. 打开 Panasonic 登录页面",
+    "callbackUrl": "2. 以 panasonic-iot-cfc:// 开头的地址",
+    "completeBrowserLogin": "3. 完成登录"
 }

@@ -9,5 +9,10 @@
     "automaticRefreshEnabled": "Automatic refresh enabled",
     "historyEnabled": "Fetch history data (consumption, temperature)",
     "appVersionFromPlayStore": "App version for API loaded from Google Play",
-    "appType": "Platform of the manual app version"
+    "appType": "Platform of the manual app version",
+    "browserLoginHeader": "Login with SMS verification",
+    "browserLoginHelp": "Only needed if Panasonic asks for an SMS code. Save username and password first. Open the Panasonic login, press F12 in the new tab to open the developer tools and log in. The browser cannot open the last address. Copy it from the console or the network tab (it starts with panasonic-iot-cfc://) and paste it here within a few minutes. The README describes the steps in detail.",
+    "startBrowserLogin": "1. Open Panasonic login",
+    "callbackUrl": "2. Address starting with panasonic-iot-cfc://",
+    "completeBrowserLogin": "3. Complete login"
 }

@@ -24,18 +24,35 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var utils = __toESM(require("@iobroker/adapter-core"));
 var import_panasonic_comfort_cloud_client = require("panasonic-comfort-cloud-client");
 var import_state_definitions = require("./lib/state-definitions");
+var import_token_retry = require("./lib/token-retry");
 var import_app_version = require("./lib/app-version");
+var import_stored_login = require("./lib/stored-login");
+var import_refresh_diagnostics = require("./lib/refresh-diagnostics");
 const REFRESH_INTERVAL_IN_MINUTES_DEFAULT = 5;
 const ADAPTER_COMMUNICATION_ERROR_CODE = 5005;
+const REFRESH_TOKEN_STATE = "info.refreshToken";
 class PanasonicComfortCloud extends utils.Adapter {
   comfortCloudClient = new import_panasonic_comfort_cloud_client.ComfortCloudClient();
   refreshTimeout;
   refreshHistoryTimeout;
+  stopping = false;
+  activeRefreshes = {};
   refreshIntervalInMinutes = REFRESH_INTERVAL_IN_MINUTES_DEFAULT;
   historyRefreshIntervalInMinutes = 15;
   loggedInOnce = false;
   restartRequested = false;
+  /** set only after a login in the browser; rotates with every use */
+  refreshToken;
+  pendingBrowserLogin;
+  browserLoginRequired = false;
   unreachableDevices = /* @__PURE__ */ new Set();
+  diagnostics = new import_refresh_diagnostics.RefreshDiagnostics(async (id, value) => {
+    try {
+      await this.setStateAsync(id, value, true);
+    } catch {
+      this.log.warn(`Could not update diagnostic state ${id}.`);
+    }
+  });
   constructor(options = {}) {
     super({
       ...options,
@@ -44,6 +61,7 @@ class PanasonicComfortCloud extends utils.Adapter {
     this.on("ready", this.onReady.bind(this));
     this.on("objectChange", this.onObjectChange.bind(this));
     this.on("stateChange", this.onStateChange.bind(this));
+    this.on("message", this.onMessage.bind(this));
     this.on("unload", this.onUnload.bind(this));
   }
   /**
@@ -61,6 +79,7 @@ class PanasonicComfortCloud extends utils.Adapter {
     }
     const configuredInterval = Number((_b = this.config) == null ? void 0 : _b.refreshInterval);
     this.refreshIntervalInMinutes = Number.isFinite(configuredInterval) && configuredInterval > 0 ? configuredInterval : REFRESH_INTERVAL_IN_MINUTES_DEFAULT;
+    await this.diagnostics.start();
     this.subscribeStates("*");
     await this.setStateAsync("info.connection", false, true);
     const automatic = !!((_c = this.config) == null ? void 0 : _c.useAppVersionFromAppStore);
@@ -97,10 +116,15 @@ class PanasonicComfortCloud extends utils.Adapter {
         playStoreVersion,
         appStoreVersion
       });
+      await this.loadRefreshToken();
       try {
         this.log.debug(`Try to login with username ${this.config.username}.`);
         const client = await this.loginWithCandidates(candidates);
         if (!client) {
+          return;
+        }
+        if (this.stopping) {
+          client.dispose();
           return;
         }
         this.comfortCloudClient = client;
@@ -108,6 +132,9 @@ class PanasonicComfortCloud extends utils.Adapter {
         await this.setStateAsync("info.connection", true, true);
         this.log.debug("Create devices.");
         const groups = await this.comfortCloudClient.getGroups();
+        if (this.stopping) {
+          return;
+        }
         await this.createDevices(groups);
         this.log.debug(`Automativ refresh is set to ${(_l = this.config) == null ? void 0 : _l.automaticRefreshEnabled}.`);
         if ((_m = this.config) == null ? void 0 : _m.automaticRefreshEnabled) {
@@ -123,7 +150,31 @@ class PanasonicComfortCloud extends utils.Adapter {
       }
     }
   }
-  async refreshHistory(groups) {
+  runRefresh(kind, refresh) {
+    var _a, _b;
+    if (this.stopping) {
+      return Promise.resolve();
+    }
+    (_b = (_a = this.activeRefreshes)[kind]) != null ? _b : _a[kind] = refresh().finally(() => {
+      delete this.activeRefreshes[kind];
+    });
+    return this.activeRefreshes[kind];
+  }
+  refreshHistory(groups) {
+    return this.runRefresh("history", () => this.pollHistory(groups));
+  }
+  requestDeviceRefresh() {
+    return this.runRefresh("devices", () => this.refreshDevices());
+  }
+  async pollHistory(groups) {
+    this.log.debug("Refresh history.");
+    await this.diagnostics.track("history", async () => {
+      const currentGroups = groups != null ? groups : await this.comfortCloudClient.getGroups();
+      return this.updateHistory(currentGroups);
+    });
+  }
+  async updateHistory(groups) {
+    let failure;
     const devicesFromService = groups.flatMap((g) => g.devices);
     const deviceInfos = devicesFromService.map((d) => {
       return { guid: d.guid, name: d.name };
@@ -134,6 +185,9 @@ class PanasonicComfortCloud extends utils.Adapter {
         month: import_panasonic_comfort_cloud_client.DataMode.Month
       };
       for (const [modeName, dataMode] of Object.entries(modes)) {
+        if (this.stopping) {
+          return;
+        }
         try {
           this.log.debug(`Fetching ${modeName} history for ${deviceInfo.name}`);
           const history = await this.comfortCloudClient.getDeviceHistoryData(
@@ -141,7 +195,10 @@ class PanasonicComfortCloud extends utils.Adapter {
             /* @__PURE__ */ new Date(),
             dataMode
           );
-          if (history && history.historyDataList) {
+          if (this.stopping) {
+            return;
+          }
+          if (Array.isArray(history == null ? void 0 : history.historyDataList)) {
             let latestData = null;
             for (let i = 0; i < history.historyDataList.length; i++) {
               const data = history.historyDataList[i];
@@ -281,12 +338,19 @@ class PanasonicComfortCloud extends utils.Adapter {
                 true
               );
             }
+          } else {
+            failure != null ? failure : failure = `Missing ${modeName} history for ${deviceInfo.name}`;
           }
         } catch (e) {
+          failure != null ? failure : failure = `Could not refresh ${modeName} history for ${deviceInfo.name}`;
           this.log.warn(`Failed to fetch history ${modeName} for ${deviceInfo.name}: ${String(e)}`);
+          if (e instanceof import_panasonic_comfort_cloud_client.AppVersionRejectedError) {
+            await this.handleClientError(e);
+          }
         }
       }
     }
+    return failure;
   }
   async setStateChangedIfDefinedAsync(id, val, ack) {
     if (val !== void 0 && val !== null) {
@@ -351,42 +415,42 @@ class PanasonicComfortCloud extends utils.Adapter {
       const encodedGuid = this.encodeGuidForPath(guid);
       const device = await this.comfortCloudClient.getDevice(encodedGuid, deviceName);
       if (!device) {
-        return;
+        return `Missing device data for ${deviceName}`;
       }
-      if (!device.name) {
-        device.name = deviceName;
-      }
+      device.name = deviceName;
+      device.guid = guid;
       await this.refreshDeviceStates(device);
     } catch (error) {
       await this.handleDeviceError(deviceName, error);
+      return (0, import_refresh_diagnostics.describeRefreshError)(`Could not refresh ${deviceName}`, error);
     }
   }
   async refreshDevices() {
+    await this.diagnostics.track("devices", () => this.updateDevices());
+  }
+  async updateDevices() {
     try {
       this.log.debug("Refresh all devices.");
       const groups = await this.comfortCloudClient.getGroups();
+      if (this.stopping) {
+        return;
+      }
       await this.setStateAsync("info.connection", true, true);
       const devices = groups.flatMap((g) => g.devices);
-      const deviceInfos = devices.map((d) => {
-        return { guid: d.guid, name: d.name };
-      });
-      await Promise.all(
-        deviceInfos.map(async (deviceInfo) => {
-          try {
-            const encodedGuid = this.encodeGuidForPath(deviceInfo.guid);
-            const device = await this.comfortCloudClient.getDevice(encodedGuid, deviceInfo.name);
-            if (device != null) {
-              device.name = deviceInfo.name;
-              device.guid = deviceInfo.guid;
-              await this.refreshDeviceStates(device);
-            }
-          } catch (error) {
-            await this.handleDeviceError(deviceInfo.name, error);
-          }
-        })
+      const results = await Promise.allSettled(
+        devices.map((device) => this.refreshDevice(device.guid, device.name))
       );
+      let failure;
+      for (const result of results) {
+        if (result.status === "rejected") {
+          throw result.reason;
+        }
+        failure != null ? failure : failure = result.value;
+      }
+      return failure;
     } catch (error) {
       await this.handleClientError(error);
+      return (0, import_refresh_diagnostics.describeRefreshError)("Device refresh failed", error);
     }
   }
   async createDevices(groups) {
@@ -433,6 +497,7 @@ class PanasonicComfortCloud extends utils.Adapter {
               native: {}
             });
           }
+          await this.migrateAirSwingStates(`${deviceInfo.name}.airSwingLR`);
           this.log.info(`Device ${deviceInfo.name} created.`);
           if ((_a = this.config) == null ? void 0 : _a.historyEnabled) {
             await this.setObjectNotExistsAsync(`${deviceInfo.name}.history`, {
@@ -490,6 +555,21 @@ class PanasonicComfortCloud extends utils.Adapter {
     );
     this.log.debug("Device creation completed.");
   }
+  /**
+   * RightMid was listed as 3, but the cloud uses 5. extendObject() cannot remove the old key.
+   *
+   * @param id state of the horizontal air swing
+   */
+  async migrateAirSwingStates(id) {
+    var _a;
+    const obj = await this.getObjectAsync(id);
+    const states = (_a = obj == null ? void 0 : obj.common) == null ? void 0 : _a.states;
+    if (obj && (states == null ? void 0 : states[3]) === "RightMid") {
+      delete states[3];
+      states[5] = "RightMid";
+      await this.setObjectAsync(id, obj);
+    }
+  }
   async updateDevice(deviceName, stateName, state) {
     if (import_state_definitions.readonlyStateNames.includes(stateName)) {
       return;
@@ -523,6 +603,7 @@ class PanasonicComfortCloud extends utils.Adapter {
    * @param callback
    */
   onUnload(callback) {
+    this.stopping = true;
     try {
       if (this.refreshTimeout) {
         this.clearTimeout(this.refreshTimeout);
@@ -532,9 +613,10 @@ class PanasonicComfortCloud extends utils.Adapter {
       }
       this.comfortCloudClient.dispose();
       this.log.info("cleaned everything up...");
-      callback();
     } catch {
-      callback();
+      this.log.warn("Could not finish adapter cleanup.");
+    } finally {
+      void this.diagnostics.stop().finally(callback);
     }
   }
   /**
@@ -565,7 +647,7 @@ class PanasonicComfortCloud extends utils.Adapter {
       const stateName = elements[elements.length - 1];
       if (stateName == "manualRefresh" && state.val) {
         try {
-          await this.refreshDevices();
+          await this.requestDeviceRefresh();
           await this.setStateAsync(id, state, true);
         } catch (error) {
           await this.handleClientError(error);
@@ -573,8 +655,7 @@ class PanasonicComfortCloud extends utils.Adapter {
         await this.setStateAsync(id, false, true);
       } else if (stateName == "refreshHistory" && state.val) {
         try {
-          const groups = await this.comfortCloudClient.getGroups();
-          await this.refreshHistory(groups);
+          await this.refreshHistory();
           await this.setStateAsync(id, state, true);
         } catch (error) {
           await this.handleClientError(error);
@@ -594,6 +675,103 @@ class PanasonicComfortCloud extends utils.Adapter {
     }
   }
   /**
+   * Handles the buttons of the browser login in the adapter settings.
+   *
+   * @param obj message from the admin UI
+   */
+  async onMessage(obj) {
+    var _a;
+    let response;
+    try {
+      if (obj.command === "startBrowserLogin") {
+        this.pendingBrowserLogin = new import_panasonic_comfort_cloud_client.ComfortCloudClient().startBrowserLogin();
+        response = { openUrl: this.pendingBrowserLogin.url };
+      } else if (obj.command === "completeBrowserLogin") {
+        await this.completeBrowserLogin((_a = obj.message) == null ? void 0 : _a.callbackUrl);
+        response = { result: "Login successful. The adapter restarts now." };
+      } else {
+        response = { error: `Unknown command ${obj.command}` };
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log.warn(`Browser login failed: ${message}`);
+      response = { error: message };
+    }
+    if (obj.callback) {
+      this.sendTo(obj.from, obj.command, response, obj.callback);
+    }
+    if (response.result) {
+      this.restart();
+    }
+  }
+  async completeBrowserLogin(callbackUrl) {
+    if (!this.config.username || !this.config.password) {
+      throw new Error("Please save username and password first.");
+    }
+    if (!this.pendingBrowserLogin) {
+      throw new Error("Please open the Panasonic login first.");
+    }
+    if (!callbackUrl) {
+      throw new Error("Please enter the callback address.");
+    }
+    const client = new import_panasonic_comfort_cloud_client.ComfortCloudClient();
+    try {
+      const refreshToken = await client.completeBrowserLogin(this.pendingBrowserLogin, callbackUrl);
+      if (!refreshToken) {
+        throw new Error("Panasonic did not return a refresh token.");
+      }
+      this.pendingBrowserLogin = void 0;
+      this.comfortCloudClient.dispose();
+      this.refreshToken = refreshToken;
+      await this.saveRefreshToken();
+    } finally {
+      client.dispose();
+    }
+  }
+  async loadRefreshToken() {
+    const state = await this.getStateAsync(REFRESH_TOKEN_STATE);
+    if (typeof (state == null ? void 0 : state.val) !== "string" || !state.val) {
+      return;
+    }
+    try {
+      this.refreshToken = (0, import_stored_login.parseStoredLogin)(this.decrypt(state.val), this.config.username);
+    } catch {
+      this.log.warn("The saved browser login is unreadable and is ignored.");
+    }
+  }
+  /** Stored as a state because writing the instance config restarts the adapter on every rotation (#127). */
+  async saveRefreshToken() {
+    const value = this.refreshToken ? this.encrypt((0, import_stored_login.serializeStoredLogin)(this.config.username, this.refreshToken)) : "";
+    await this.setStateAsync(REFRESH_TOKEN_STATE, value, true);
+  }
+  onTokenChange(refreshToken) {
+    this.log.debug("Comfort Cloud token was refreshed.");
+    if (this.refreshToken) {
+      this.refreshToken = refreshToken;
+      this.saveRefreshToken().catch((error) => this.log.error(`Could not save the login: ${String(error)}`));
+    }
+  }
+  async login(client) {
+    var _a;
+    if (this.refreshToken) {
+      try {
+        await client.login(this.config.username, this.config.password, this.refreshToken);
+        return;
+      } catch (error) {
+        if (!(error instanceof import_panasonic_comfort_cloud_client.AuthenticationError) || ((_a = error.details) == null ? void 0 : _a.error) !== "invalid_grant") {
+          throw error;
+        }
+        this.log.warn("The saved browser login is no longer valid. Trying username and password.");
+        this.refreshToken = void 0;
+        await this.saveRefreshToken();
+      }
+    }
+    if (this.browserLoginRequired) {
+      throw new import_panasonic_comfort_cloud_client.InteractiveLoginRequiredError();
+    }
+    await client.login(this.config.username, this.config.password);
+  }
+  /**
    * Tries the candidates in order and returns the first client the Comfort Cloud API accepts.
    * Only a rejected app version (4106) moves on to the next candidate; any other error is thrown.
    *
@@ -603,13 +781,20 @@ class PanasonicComfortCloud extends utils.Adapter {
     const rejected = [];
     for (const candidate of candidates) {
       const client = new import_panasonic_comfort_cloud_client.ComfortCloudClient(candidate.version, candidate.appType, {
-        onTokenChange: () => this.log.debug("Comfort Cloud token was refreshed.")
+        onTokenChange: ({ refreshToken }) => this.onTokenChange(refreshToken)
       });
       const pair = `${client.appVersion} (${(0, import_app_version.platformName)(client.appType)})`;
       try {
-        await client.login(this.config.username, this.config.password);
+        await this.login(client);
         this.log.info(`Login successful with app version ${pair}.`);
-        return client;
+        return (0, import_token_retry.withTokenRetry)(
+          client,
+          () => {
+            this.log.info("Comfort Cloud token expired. Logging in again.");
+            return this.login(client);
+          },
+          (connected) => this.setStateAsync("info.connection", connected, true)
+        );
       } catch (error) {
         client.dispose();
         if (error instanceof import_panasonic_comfort_cloud_client.AppVersionRejectedError) {
@@ -662,24 +847,7 @@ class PanasonicComfortCloud extends utils.Adapter {
   }
   async handleClientError(error) {
     this.log.debug("Try to handle error.");
-    if (error instanceof import_panasonic_comfort_cloud_client.TokenExpiredError) {
-      this.log.info(
-        `Token of comfort cloud client expired. Trying to login again. Code=${error.code}. Stack: ${error.stack}`
-      );
-      await this.setStateAsync("info.connection", false, true);
-      try {
-        await this.comfortCloudClient.login(this.config.username, this.config.password);
-      } catch (loginError) {
-        if (loginError instanceof import_panasonic_comfort_cloud_client.TokenExpiredError) {
-          this.log.error(`Login after expired token failed. Code=${loginError.code}.`);
-        } else {
-          await this.handleClientError(loginError);
-        }
-        return;
-      }
-      await this.setStateAsync("info.connection", true, true);
-      this.log.info("Login successful.");
-    } else if (error instanceof import_panasonic_comfort_cloud_client.AppVersionRejectedError) {
+    if (error instanceof import_panasonic_comfort_cloud_client.AppVersionRejectedError) {
       await this.setStateAsync("info.connection", false, true);
       if (this.loggedInOnce) {
         this.restartOnRejectedAppVersion(error);
@@ -687,6 +855,15 @@ class PanasonicComfortCloud extends utils.Adapter {
         this.log.error(
           `App version ${error.appVersion} (${(0, import_app_version.platformName)(error.appType)}) was rejected. Code=${error.code}.`
         );
+      }
+    } else if (error instanceof import_panasonic_comfort_cloud_client.InteractiveLoginRequiredError) {
+      await this.setStateAsync("info.connection", false, true);
+      const message = 'Panasonic requires an additional login step (e.g. SMS verification). Please log in with the browser once, see "Login with SMS verification" in the adapter settings.';
+      if (this.browserLoginRequired) {
+        this.log.debug(message);
+      } else {
+        this.browserLoginRequired = true;
+        this.log.error(message);
       }
     } else if (error instanceof import_panasonic_comfort_cloud_client.AuthenticationError) {
       await this.setStateAsync("info.connection", false, true);
@@ -699,21 +876,35 @@ class PanasonicComfortCloud extends utils.Adapter {
     }
   }
   setupRefreshTimeout() {
+    if (this.stopping) {
+      return;
+    }
+    if (this.refreshTimeout) {
+      this.clearTimeout(this.refreshTimeout);
+    }
     this.log.debug("setupRefreshTimeout");
     const refreshIntervalInMilliseconds = this.refreshIntervalInMinutes * 60 * 1e3;
     this.log.debug(`refreshIntervalInMilliseconds=${refreshIntervalInMilliseconds}`);
     this.refreshTimeout = this.setTimeout(this.refreshTimeoutFunc.bind(this), refreshIntervalInMilliseconds);
   }
   async refreshTimeoutFunc() {
+    this.refreshTimeout = void 0;
     this.log.debug(`refreshTimeoutFunc started.`);
     try {
-      await this.refreshDevices();
-      this.setupRefreshTimeout();
+      await this.requestDeviceRefresh();
     } catch (error) {
       await this.handleClientError(error);
+    } finally {
+      this.setupRefreshTimeout();
     }
   }
   setupHistoryRefreshTimeout() {
+    if (this.stopping) {
+      return;
+    }
+    if (this.refreshHistoryTimeout) {
+      this.clearTimeout(this.refreshHistoryTimeout);
+    }
     this.log.debug("setupHistoryRefreshTimeout");
     const refreshIntervalInMilliseconds = this.historyRefreshIntervalInMinutes * 60 * 1e3;
     this.refreshHistoryTimeout = this.setTimeout(
@@ -723,15 +914,15 @@ class PanasonicComfortCloud extends utils.Adapter {
   }
   async refreshHistoryTimeoutFunc() {
     var _a;
+    this.refreshHistoryTimeout = void 0;
     this.log.debug(`refreshHistoryTimeoutFunc started.`);
     try {
       if ((_a = this.config) == null ? void 0 : _a.historyEnabled) {
-        const groups = await this.comfortCloudClient.getGroups();
-        await this.refreshHistory(groups);
+        await this.refreshHistory();
       }
-      this.setupHistoryRefreshTimeout();
     } catch (error) {
       this.log.warn(`Failed to refresh history: ${String(error)}`);
+    } finally {
       this.setupHistoryRefreshTimeout();
     }
   }

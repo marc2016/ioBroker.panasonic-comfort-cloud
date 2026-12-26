@@ -29,6 +29,19 @@ It is recommended that a second account, for which the devices have been shared,
 6.  **App Version**: Manually specify the app version (if "Use App Version from App Store" is disabled).
 7.  **History Enabled**: Enable fetching of energy consumption history (Day/Month).
 
+### Login with SMS verification
+If Panasonic requires an SMS code for your account, the adapter cannot log in with username and password alone. Log in with the browser once instead:
+
+1.  Save username and password in the adapter settings and make sure the instance is running.
+2.  Click **Open Panasonic login**. In the new tab, press F12 to open the developer tools and keep them open.
+3.  Log in to Panasonic, including the SMS code. At the end the page seems to hang or shows an error, because the browser cannot open the app address. This is expected.
+4.  Copy the full address starting with `panasonic-iot-cfc://` from the developer tools. It is in the **Console** tab, or in the **Network** tab as the `Location` response header of the last `resume` request.
+5.  Paste it into the adapter settings and click **Complete login** within a few minutes. The adapter restarts and is logged in.
+
+Use a computer for this: on a phone, the Comfort Cloud app may intercept the address.
+
+The adapter stores the resulting login encrypted in `info.refreshToken` and renews it automatically. If Panasonic revokes it, the log asks you to repeat these steps.
+
 ## Object Structure
 The adapter creates a hierarchy based on your Panasonic account structure:
 `panasonic-comfort-cloud.0.GroupId.DeviceId.StateId`
@@ -112,6 +125,8 @@ Timestamps are ISO 8601 strings in UTC, initially empty. For device refreshes, `
 -->
 ### **WORK IN PROGRESS**
 
+* fixed the value of `airSwingLR` for RightMid: it is now 5 instead of 3; existing objects are updated. Scripts that set 3 have to use 5
+* added a login with the browser for accounts that require SMS verification (#127)
 * manual and scheduled refreshes of the same kind now share one run, and pending polls stop on adapter shutdown (#121)
 * fixed the configured refresh interval being ignored; an interval already set in the admin UI is migrated automatically
 * requests rejected due to an expired token are retried once after logging in again (#121)
