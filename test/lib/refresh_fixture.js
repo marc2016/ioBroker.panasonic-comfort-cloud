@@ -8,6 +8,7 @@ class AdapterMock extends EventEmitter {
     getStateAsync = sinon.stub().resolves(null);
     setStateAsync = sinon.stub().resolves();
     setStateChangedAsync = sinon.stub().resolves();
+    setObjectNotExistsAsync = sinon.stub().resolves();
     setTimeout = sinon.stub().callsFake(() => ({}));
     clearTimeout = sinon.stub();
 }
