@@ -43,6 +43,8 @@ class PanasonicComfortCloud extends utils.Adapter {
     private loggedInOnce = false;
     private restartRequested = false;
     private readonly unreachableDevices = new Set<string>();
+    private readonly devicesWithObjects = new Set<string>();
+    private readonly devicesWithHistoryObjects = new Set<string>();
     private readonly diagnostics = new RefreshDiagnostics(async (id, value) => {
         try {
             await this.setStateAsync(id, value, true);
@@ -194,6 +196,12 @@ class PanasonicComfortCloud extends utils.Adapter {
         });
 
         for (const deviceInfo of deviceInfos) {
+            if (this.stopping) {
+                return;
+            }
+            await this.ensureDeviceObjects(deviceInfo);
+            await this.ensureHistoryObjects(deviceInfo.name);
+
             const modes: Record<string, DataMode> = {
                 day: DataMode.Day,
                 month: DataMode.Month,
@@ -496,7 +504,10 @@ class PanasonicComfortCloud extends utils.Adapter {
             await this.setStateAsync('info.connection', true, true);
             const devices = groups.flatMap(g => g.devices);
             const results = await Promise.allSettled(
-                devices.map(device => this.refreshDevice(device.guid, device.name)),
+                devices.map(async device => {
+                    await this.ensureDeviceObjects(device);
+                    return this.refreshDevice(device.guid, device.name);
+                }),
             );
             let failure: string | undefined;
             for (const result of results) {
@@ -521,112 +532,116 @@ class PanasonicComfortCloud extends utils.Adapter {
             deviceInfos.map(async deviceInfo => {
                 this.log.debug(`Device info from group ${deviceInfo.guid}, ${deviceInfo.name}.`);
                 let device: Device | null = null;
+                let deviceError: unknown;
                 try {
                     const encodedGuid = this.encodeGuidForPath(deviceInfo.guid);
                     device = await this.comfortCloudClient.getDevice(encodedGuid, deviceInfo.name);
                 } catch (error) {
-                    await this.handleDeviceError(deviceInfo.name, error);
-                    return;
+                    deviceError = error;
                 }
 
-                if (device != null) {
-                    await this.setObjectNotExistsAsync(deviceInfo.name, {
-                        type: 'device',
-                        common: {
-                            name: deviceInfo.name,
-                        },
-                        native: {},
-                    });
-
-                    for (const stateDef of deviceStates) {
-                        const common: ioBroker.StateCommon = {
-                            name: stateDef.id,
-                            role: stateDef.role,
-                            write: stateDef.write,
-                            type: stateDef.type as ioBroker.CommonType,
-                            read: stateDef.read !== undefined ? stateDef.read : true, // default read to true
-                            def:
-                                stateDef.id === 'guid'
-                                    ? deviceInfo.guid
-                                    : stateDef.def !== undefined
-                                      ? stateDef.def
-                                      : (device as any)[stateDef.id],
-                        };
-
-                        if (stateDef.states) {
-                            common.states = stateDef.states;
-                        }
-
-                        await this.setObjectNotExistsAsync(`${deviceInfo.name}.${stateDef.id}`, {
-                            type: 'state',
-                            common: common,
-                            native: {},
-                        });
-                    }
-
-                    this.log.info(`Device ${deviceInfo.name} created.`);
-
-                    if (this.config?.historyEnabled) {
-                        await this.setObjectNotExistsAsync(`${deviceInfo.name}.history`, {
-                            type: 'channel',
-                            common: { name: 'History Data', role: 'info' },
-                            native: {},
-                        });
-
-                        // Create sub-channels
-                        await this.setObjectNotExistsAsync(`${deviceInfo.name}.history.current`, {
-                            type: 'channel',
-                            common: { name: 'Current Hourly History', role: 'info' },
-                            native: {},
-                        });
-
-                        await this.setObjectNotExistsAsync(`${deviceInfo.name}.history.lastHour`, {
-                            type: 'channel',
-                            common: { name: 'Last Completed Hour History', role: 'info' },
-                            native: {},
-                        });
-
-                        await this.setObjectNotExistsAsync(`${deviceInfo.name}.history.day`, {
-                            type: 'channel',
-                            common: { name: 'Daily History', role: 'info' },
-                            native: {},
-                        });
-                        for (let i = 0; i <= 24; i++) {
-                            const index = i.toString().padStart(2, '0');
-                            await this.setObjectNotExistsAsync(`${deviceInfo.name}.history.day.${index}`, {
-                                type: 'channel',
-                                common: { name: `Hour ${index}`, role: 'info' },
-                                native: {},
-                            });
-                        }
-
-                        await this.setObjectNotExistsAsync(`${deviceInfo.name}.history.month`, {
-                            type: 'channel',
-                            common: { name: 'Monthly History', role: 'info' },
-                            native: {},
-                        });
-                        for (let i = 0; i <= 31; i++) {
-                            const index = i.toString().padStart(2, '0');
-                            await this.setObjectNotExistsAsync(`${deviceInfo.name}.history.month.${index}`, {
-                                type: 'channel',
-                                common: { name: `Day ${index}`, role: 'info' },
-                                native: {},
-                            });
-                        }
-
-                        const historyStates = getHistoryStates();
-                        for (const [id, def] of Object.entries(historyStates)) {
-                            await this.setObjectNotExistsAsync(`${deviceInfo.name}.${id}`, {
-                                type: 'state',
-                                common: def,
-                                native: {},
-                            });
-                        }
-                    }
+                // create the objects even if the device is not reachable: states are written for it anyway (#156)
+                await this.ensureDeviceObjects(deviceInfo, device);
+                if (deviceError) {
+                    await this.handleDeviceError(deviceInfo.name, deviceError);
                 }
             }),
         );
         this.log.debug('Device creation completed.');
+    }
+
+    /**
+     * Creates the device object and its states once per adapter run.
+     *
+     * @param deviceInfo guid and name of the device
+     * @param deviceInfo.guid guid of the device
+     * @param deviceInfo.name name of the device
+     * @param device current device data used for the initial values, if available
+     */
+    private async ensureDeviceObjects(
+        deviceInfo: { guid: string; name: string },
+        device?: Device | null,
+    ): Promise<void> {
+        if (this.devicesWithObjects.has(deviceInfo.name)) {
+            return;
+        }
+        await this.setObjectNotExistsAsync(deviceInfo.name, {
+            type: 'device',
+            common: {
+                name: deviceInfo.name,
+            },
+            native: {},
+        });
+
+        for (const stateDef of deviceStates) {
+            const common: ioBroker.StateCommon = {
+                name: stateDef.id,
+                role: stateDef.role,
+                write: stateDef.write,
+                type: stateDef.type as ioBroker.CommonType,
+                read: stateDef.read !== undefined ? stateDef.read : true, // default read to true
+                def:
+                    stateDef.id === 'guid'
+                        ? deviceInfo.guid
+                        : stateDef.def !== undefined
+                          ? stateDef.def
+                          : (device as any)?.[stateDef.id],
+            };
+
+            if (stateDef.states) {
+                common.states = stateDef.states;
+            }
+
+            await this.setObjectNotExistsAsync(`${deviceInfo.name}.${stateDef.id}`, {
+                type: 'state',
+                common: common,
+                native: {},
+            });
+        }
+        this.devicesWithObjects.add(deviceInfo.name);
+        this.log.info(`Device ${deviceInfo.name} created.`);
+    }
+
+    /**
+     * Creates the history channels and states of a device once per adapter run.
+     *
+     * @param deviceName name of the device
+     */
+    private async ensureHistoryObjects(deviceName: string): Promise<void> {
+        if (this.devicesWithHistoryObjects.has(deviceName)) {
+            return;
+        }
+        const channels: Record<string, string> = {
+            history: 'History Data',
+            'history.current': 'Current Hourly History',
+            'history.lastHour': 'Last Completed Hour History',
+            'history.day': 'Daily History',
+            'history.month': 'Monthly History',
+        };
+        for (let i = 0; i <= 24; i++) {
+            const index = i.toString().padStart(2, '0');
+            channels[`history.day.${index}`] = `Hour ${index}`;
+        }
+        for (let i = 0; i <= 31; i++) {
+            const index = i.toString().padStart(2, '0');
+            channels[`history.month.${index}`] = `Day ${index}`;
+        }
+        for (const [id, name] of Object.entries(channels)) {
+            await this.setObjectNotExistsAsync(`${deviceName}.${id}`, {
+                type: 'channel',
+                common: { name, role: 'info' },
+                native: {},
+            });
+        }
+
+        for (const [id, def] of Object.entries(getHistoryStates())) {
+            await this.setObjectNotExistsAsync(`${deviceName}.${id}`, {
+                type: 'state',
+                common: def,
+                native: {},
+            });
+        }
+        this.devicesWithHistoryObjects.add(deviceName);
     }
 
     private async updateDevice(deviceName: string, stateName: string, state: ioBroker.State): Promise<void> {

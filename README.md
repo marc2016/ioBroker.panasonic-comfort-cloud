@@ -118,6 +118,7 @@ Timestamps are ISO 8601 strings in UTC, initially empty. For device refreshes, `
 * an offline device (e.g. powered off) is now logged once as a warning instead of an error with stack trace on every refresh (#133)
 * updated dependencies and test with Node.js 26
 * added read-only diagnostics for device and history refreshes, including partial failures (#121)
+* fixed "has no existing object" warnings when a device cannot be read on adapter start, is added while the adapter is running, or the history is refreshed manually while it is disabled (#156)
 
 ### 3.5.0 (2026-10-25)
 
