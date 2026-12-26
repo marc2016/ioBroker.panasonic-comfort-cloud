@@ -125,6 +125,7 @@ Timestamps are ISO 8601 strings in UTC, initially empty. For device refreshes, `
 -->
 ### **WORK IN PROGRESS**
 
+* fixed the value of `airSwingLR` for RightMid: it is now 5 instead of 3; existing objects are updated. Scripts that set 3 have to use 5
 * added a login with the browser for accounts that require SMS verification (#127)
 * manual and scheduled refreshes of the same kind now share one run, and pending polls stop on adapter shutdown (#121)
 * fixed the configured refresh interval being ignored; an interval already set in the admin UI is migrated automatically

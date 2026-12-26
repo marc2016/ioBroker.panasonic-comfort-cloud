@@ -497,6 +497,7 @@ class PanasonicComfortCloud extends utils.Adapter {
               native: {}
             });
           }
+          await this.migrateAirSwingStates(`${deviceInfo.name}.airSwingLR`);
           this.log.info(`Device ${deviceInfo.name} created.`);
           if ((_a = this.config) == null ? void 0 : _a.historyEnabled) {
             await this.setObjectNotExistsAsync(`${deviceInfo.name}.history`, {
@@ -553,6 +554,21 @@ class PanasonicComfortCloud extends utils.Adapter {
       })
     );
     this.log.debug("Device creation completed.");
+  }
+  /**
+   * RightMid was listed as 3, but the cloud uses 5. extendObject() cannot remove the old key.
+   *
+   * @param id state of the horizontal air swing
+   */
+  async migrateAirSwingStates(id) {
+    var _a;
+    const obj = await this.getObjectAsync(id);
+    const states = (_a = obj == null ? void 0 : obj.common) == null ? void 0 : _a.states;
+    if (obj && (states == null ? void 0 : states[3]) === "RightMid") {
+      delete states[3];
+      states[5] = "RightMid";
+      await this.setObjectAsync(id, obj);
+    }
   }
   async updateDevice(deviceName, stateName, state) {
     if (import_state_definitions.readonlyStateNames.includes(stateName)) {

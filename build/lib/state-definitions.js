@@ -67,8 +67,8 @@ const deviceStates = [
       0: import_panasonic_comfort_cloud_client.AirSwingLR[0],
       1: import_panasonic_comfort_cloud_client.AirSwingLR[1],
       2: import_panasonic_comfort_cloud_client.AirSwingLR[2],
-      3: import_panasonic_comfort_cloud_client.AirSwingLR[3],
-      4: import_panasonic_comfort_cloud_client.AirSwingLR[4]
+      4: import_panasonic_comfort_cloud_client.AirSwingLR[4],
+      5: import_panasonic_comfort_cloud_client.AirSwingLR[5]
     }
   },
   {
